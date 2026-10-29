@@ -900,6 +900,7 @@ func emitRunResult(
 	llmIdentity *jsonLLMIdentity,
 	out io.Writer,
 	retryReport *llm.RetryReport,
+	gatewayCost *llm.GatewayCost,
 ) error {
 	outputFormat = strings.ToLower(strings.TrimSpace(outputFormat))
 	comments = diff.ResolveLineNumbers(comments, ag.Diffs())
@@ -942,6 +943,7 @@ func emitRunResult(
 			CacheWriteTokens:  ag.TotalCacheWriteTokens(),
 			Duration:          duration,
 			SessionID:         ag.SessionID(),
+			GatewayCostUSD:    gatewayCost.Total(),
 		})
 	}
 
@@ -961,7 +963,7 @@ func emitRunResult(
 		return outputJSONWithWarnings(comments, ag.Warnings(), ag.FilesReviewed(),
 			ag.TotalInputTokens(), ag.TotalOutputTokens(), ag.TotalTokensUsed(),
 			ag.TotalCacheReadTokens(), ag.TotalCacheWriteTokens(), duration,
-			ag.ProjectSummary(), ag.ToolCalls(), ag.ToolFailures(), traceID, resumeInfo, ag.SessionID(), manifest, ag.BudgetExceeded(), llmIdentity, out, retryReport, groups, analysis)
+			ag.ProjectSummary(), ag.ToolCalls(), ag.ToolFailures(), traceID, resumeInfo, ag.SessionID(), manifest, ag.BudgetExceeded(), llmIdentity, out, retryReport, gatewayCost, groups, analysis)
 	}
 	outputTextWithWarnings(comments, ag.Warnings(), manifest, out)
 	// Between the comments/warnings block and the project summary: the report is
