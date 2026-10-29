@@ -66,7 +66,7 @@ func ResolveIdentity(ctx context.Context, args Args) (*SealedInput, error) {
 	}
 	if snapshot := args.WorkspaceSnapshot; snapshot != nil {
 		for _, path := range snapshot.UnverifiedParentPaths() {
-			if a.staticExclusion(model.Diff{OldPath: path, NewPath: path, IsNew: true}) == ExcludeNone {
+			if reason, _ := a.staticExclusion(model.Diff{OldPath: path, NewPath: path, IsNew: true}); reason == ExcludeNone {
 				return nil, fmt.Errorf("cannot verify historical workspace input: %q exceeds the snapshot capture limit", path)
 			}
 		}

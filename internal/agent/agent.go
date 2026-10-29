@@ -1350,6 +1350,7 @@ func (a *Agent) registerExclusions(decisions []fileDecision) error {
 			ItemID:        a.manifestItemID(dec.Diff),
 			Path:          effectivePath(dec.Diff),
 			ExcludeReason: dec.Reason,
+			Rule:          dec.Rule,
 		}
 		if oldPath != "" && newPath != "" && oldPath != newPath {
 			item.OldPath = oldPath

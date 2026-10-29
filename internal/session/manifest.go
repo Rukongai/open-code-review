@@ -236,6 +236,10 @@ type ExcludedItem struct {
 	Path          string              `json:"path"`
 	OldPath       string              `json:"old_path,omitempty"`
 	ExcludeReason model.ExcludeReason `json:"exclude_reason"`
+	// Rule is what triggered ExcludeReason: the matching pattern as written,
+	// the extension, or the size limit. Empty when there is nothing more
+	// specific to name (binary, deleted).
+	Rule string `json:"rule,omitempty"`
 }
 
 // Coverage holds the selected set, its four terminal partitions, and the

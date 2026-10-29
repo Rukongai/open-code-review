@@ -2372,3 +2372,13 @@ func TestBuildFileFilter_WarnsOnlySelectedLayer(t *testing.T) {
 		t.Errorf("inert layer should not be warned, got %q", buf.String())
 	}
 }
+
+func TestUserExcludePattern(t *testing.T) {
+	f := &FileFilter{Exclude: []string{"Docs/**", "**/*.{md,txt}"}}
+	cases := map[string]string{"docs/a.go": "Docs/**", "x/README.md": "**/*.{md,txt}", "main.go": ""}
+	for path, want := range cases {
+		if got := f.UserExcludePattern(path); got != want {
+			t.Errorf("UserExcludePattern(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
