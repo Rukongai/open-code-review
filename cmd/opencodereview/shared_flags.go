@@ -211,6 +211,7 @@ func validateDelegateOptions(opts *delegateOptions) error {
 // registerReviewFlags registers all review command flags on cmd, binding to opts.
 func registerReviewFlags(cmd *cobra.Command, opts *reviewOptions) {
 	addRuleFlag(cmd, &opts.rulePath)
+	cmd.Flags().StringVar(&opts.focus, "focus", "", "review focus text appended to the rule of every reviewed file")
 	addRepoFlag(cmd, &opts.repoDir)
 	addDiffFlags(cmd, &opts.from, &opts.to, &opts.commit)
 	cmd.Flags().StringVar(&opts.resume, "resume", "", "resume from a previous review session id")

@@ -279,6 +279,7 @@ type composedResolver struct {
 	project *ProjectRule // high: .opencodereview/rule.json
 	global  *ProjectRule // low: ~/.opencodereview/rule.json
 	system  *sniffer     // lowest: embedded default, decorated by sniffer
+	focus   string       // appended to every non-empty resolved rule (--focus)
 }
 
 // ResolverOptions carries the optional git context the resolver needs to read
@@ -295,6 +296,10 @@ type ResolverOptions struct {
 	// Runner bounds concurrent git subprocesses. Optional; when nil the
 	// resolver shells out to git directly.
 	Runner *gitcmd.Runner
+
+	// Focus, when non-empty, is appended to every non-empty rule the resolver
+	// returns, from every layer (review --focus).
+	Focus string
 }
 
 // NewResolver builds a Resolver with the following priority:
@@ -355,6 +360,7 @@ func NewResolver(repoDir, customRulePath string, opts ResolverOptions) (LoadedRe
 			runner:   opts.Runner,
 			objcRule: objcRule,
 		},
+		focus: opts.Focus,
 	}, filter, nil
 }
 
@@ -470,6 +476,10 @@ func loadProjectRule(repoDir string, strict bool) (*ProjectRule, error) {
 // replace the system rule by default; rules with merge_system_rule keep the
 // matched system rule alongside the user rule.
 func (c *composedResolver) Resolve(path string) string {
+	return c.withFocus(c.resolve(path))
+}
+
+func (c *composedResolver) resolve(path string) string {
 	for _, layer := range []*ProjectRule{c.custom, c.project, c.global} {
 		if entry := matchProjectRuleEntry(layer, path); entry != nil {
 			if entry.MergeSystemRule {
@@ -479,6 +489,15 @@ func (c *composedResolver) Resolve(path string) string {
 		}
 	}
 	return c.system.Resolve(path)
+}
+
+// withFocus appends the review focus to a resolved rule. An empty rule stays
+// empty, so a file with no rule is still reviewed without one.
+func (c *composedResolver) withFocus(rule string) string {
+	if c.focus == "" || rule == "" {
+		return rule
+	}
+	return rule + "\n\n---\n\n## Additional Review Focus (Mandatory)\n\n" + c.focus
 }
 
 // CanonicalConfig returns a deterministic, order-stable field list describing the
@@ -508,6 +527,9 @@ func (c *composedResolver) CanonicalConfig() []string {
 	if c.system != nil {
 		fields = append(fields, c.system.CanonicalConfig()...)
 	}
+	if c.focus != "" {
+		fields = append(fields, "focus", c.focus)
+	}
 	return fields
 }
 
@@ -533,6 +555,12 @@ func (c *composedResolver) mergeWithSystemRule(path, rule string) string {
 // rule text while Source and Pattern still describe the user rule that won the
 // priority chain.
 func (c *composedResolver) ResolveDetail(path string) RuleDetail {
+	detail := c.resolveDetail(path)
+	detail.Rule = c.withFocus(detail.Rule)
+	return detail
+}
+
+func (c *composedResolver) resolveDetail(path string) RuleDetail {
 	if detail := c.matchProjectRuleDetail(c.custom, path, "custom"); detail != nil {
 		return *detail
 	}

@@ -33,6 +33,7 @@ import (
 
 type reviewOptions struct {
 	rulePath                string
+	focus                   string
 	repoDir                 string
 	from                    string
 	to                      string
@@ -108,7 +109,10 @@ var reviewCmd = &cobra.Command{
 
   # Provide requirement/business context inline or from a Markdown file
   ocr review --background "Adding rate limiting to the login API"
-  ocr review --background-file ./docs/requirements.md`,
+  ocr review --background-file ./docs/requirements.md
+
+  # Add a review focus to the rule of every reviewed file
+  ocr review --from main --focus "Concurrency: look for races and missing locks"`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := validateReviewOptions(&reviewOpts); err != nil {
 			return err
@@ -149,7 +153,7 @@ func executeReviewContext(ctx context.Context, opts reviewOptions) (retErr error
 	}()
 
 	contentRef, _ := tool.ParseReviewMode(opts.from, opts.to, opts.commit).RefValue(opts.to, opts.commit)
-	cc, err := loadContextWithRuleOptions(opts.repoDir, opts.rulePath, rules.ResolverOptions{Ref: contentRef, StrictProjectRules: contentRef == ""}, 0, opts.maxGitProcs, true)
+	cc, err := loadContextWithRuleOptions(opts.repoDir, opts.rulePath, rules.ResolverOptions{Ref: contentRef, StrictProjectRules: contentRef == "", Focus: opts.focus}, 0, opts.maxGitProcs, true)
 	if err != nil {
 		return err
 	}
