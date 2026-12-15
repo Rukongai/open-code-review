@@ -161,14 +161,156 @@ func TestParseGroupingResponse_InvalidJSON(t *testing.T) {
 }
 
 func TestParseGroupingResponse_Truncated(t *testing.T) {
-	// A response cut off by the completion limit is no longer partially salvaged:
-	// json.Unmarshal fails, parseGroupingResponse returns an error, and the caller
-	// falls back to per-file dispatch — the same behavior the path-based version
-	// had. Indices make this case far rarer (smaller output), but not special.
+	// A response cut off by the completion limit is not partially salvaged:
+	// parseGroupingResponse returns an error and the caller falls back to
+	// groupByDirectory. Indices make this case far rarer (smaller output), but
+	// not special.
 	diffs := []model.Diff{{NewPath: "a.go"}, {NewPath: "b.go"}}
 	content := `[{"label":"g1","files":[0,1]},{"label":"g2","fil`
 	if _, err := parseGroupingResponse(content, diffs); err == nil {
 		t.Fatal("expected an error for a truncated response")
+	}
+}
+
+func TestParseGroupingResponse_Wrapped(t *testing.T) {
+	diffs := []model.Diff{{NewPath: "a.go"}, {NewPath: "b.go"}, {NewPath: "c.go"}}
+	const array = `[{"label":"ab","files":[0,1]},{"label":"c","files":[2]}]`
+	tests := []struct {
+		name    string
+		content string
+		wantErr bool
+	}{
+		// The shape behind every observed "invalid character '`' after top-level
+		// value": a fence that closes before a trailing note, so the old
+		// last-line fence strip left the closing fence after the array.
+		{"fence closed before trailing note", "```json\n" + array + "\n```\n\nNote: c.go is unrelated.", false},
+		{"bare array then closing fence", array + "\n```", false},
+		{"leading prose", "Here are the groups:\n\n" + array, false},
+		{"leading prose then fence", "Here are the groups:\n```json\n" + array + "\n```", false},
+		{"fence with language tag", "```json\n" + array + "\n```", false},
+		{"fence without language tag", "```\n" + array + "\n```", false},
+		{"trailing prose", array + "\nThese groups keep related files together.", false},
+		{"bracketed prose before the array", "Grouping [by feature]:\n" + array, false},
+		{"truncated array", `[{"label":"ab","files":[0,1]},{"label":"c","files":[2`, true},
+		{"truncated array inside a fence", "```json\n" + `[{"label":"ab","files":[0,1]},{"label":"c","fil`, true},
+		{"object wrapper", `{"groups":` + array + `}`, true},
+		{"paths instead of indices", `[{"label":"ab","files":["a.go","b.go"]}]`, true},
+		{"no JSON", "I could not group these files.", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			groups, err := parseGroupingResponse(tt.content, diffs)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("expected an error, got groups %+v", groups)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(groups) != 2 || groups[0].Label != "ab" || len(groups[0].Diffs) != 2 || groups[1].Label != "c" {
+				t.Errorf("groups = %+v, want ab=[a.go b.go], c=[c.go]", groups)
+			}
+		})
+	}
+}
+
+func TestGroupByDirectory(t *testing.T) {
+	paths := func(groups []FileGroup) [][]string {
+		out := make([][]string, len(groups))
+		for i, g := range groups {
+			for _, d := range g.Diffs {
+				out[i] = append(out[i], d.NewPath)
+			}
+		}
+		return out
+	}
+	diffsOf := func(ps ...string) []model.Diff {
+		ds := make([]model.Diff, len(ps))
+		for i, p := range ps {
+			ds[i] = model.Diff{NewPath: p, Diff: "x"}
+		}
+		return ds
+	}
+	many := func(dir string, n int) []string {
+		ps := make([]string, n)
+		for i := range ps {
+			ps[i] = fmt.Sprintf("%s/f%02d.go", dir, i)
+		}
+		return ps
+	}
+
+	tests := []struct {
+		name       string
+		diffs      []model.Diff
+		tokenLimit int
+		want       [][]string
+	}{
+		{
+			name: "same directory together, test pair together",
+			diffs: diffsOf("app/packs/actions.ts", "lib/flags.ts", "app/packs/actions.test.ts",
+				"app/packs/view.tsx", "README.md"),
+			want: [][]string{
+				{"app/packs/actions.ts", "app/packs/actions.test.ts", "app/packs/view.tsx"},
+				{"lib/flags.ts"},
+				{"README.md"},
+			},
+		},
+		{
+			name:  "test in another directory joins its implementation",
+			diffs: diffsOf("src/main/java/Foo.java", "src/test/java/FooTest.java", "internal/x/x_test.go", "internal/x/x.go"),
+			want: [][]string{
+				{"src/main/java/Foo.java", "src/test/java/FooTest.java"},
+				{"internal/x/x_test.go", "internal/x/x.go"},
+			},
+		},
+		{
+			name:  "ambiguous stem stays in its own directory",
+			diffs: diffsOf("a/index.ts", "b/index.ts", "tests/index.test.ts"),
+			want:  [][]string{{"a/index.ts"}, {"b/index.ts"}, {"tests/index.test.ts"}},
+		},
+		{
+			name:  "max files per group respected",
+			diffs: diffsOf(many("pkg", 12)...),
+			want:  [][]string{many("pkg", 12)[:10], many("pkg", 12)[10:]},
+		},
+		{
+			name: "split falls between stems, not inside a pair",
+			diffs: diffsOf(append(many("pkg", 9),
+				"pkg/zz.ts", "pkg/zz.test.ts")...),
+			want: [][]string{many("pkg", 9), {"pkg/zz.ts", "pkg/zz.test.ts"}},
+		},
+		{
+			// Each diff costs one token; a limit of 2 allows two files per group.
+			name:       "token limit respected",
+			diffs:      diffsOf("pkg/a.go", "pkg/b.go", "pkg/c.go"),
+			tokenLimit: 2,
+			want:       [][]string{{"pkg/a.go", "pkg/b.go"}, {"pkg/c.go"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			groups := groupByDirectory(tt.diffs, tt.tokenLimit)
+			got := paths(groups)
+			if fmt.Sprint(got) != fmt.Sprint(tt.want) {
+				t.Errorf("groups = %v, want %v", got, tt.want)
+			}
+			seen := make(map[string]int)
+			for _, g := range groups {
+				if len(g.Diffs) > maxFilesPerGroup {
+					t.Errorf("group %q has %d files, over maxFilesPerGroup", g.Label, len(g.Diffs))
+				}
+				for _, d := range g.Diffs {
+					seen[d.NewPath]++
+				}
+			}
+			for _, d := range tt.diffs {
+				if seen[d.NewPath] != 1 {
+					t.Errorf("%s appears in %d groups, want exactly 1", d.NewPath, seen[d.NewPath])
+				}
+			}
+		})
 	}
 }
 
@@ -255,16 +397,32 @@ func TestGroupDiffs_NoGroupingTask(t *testing.T) {
 }
 
 func TestGroupDiffs_LLMError_Fallback(t *testing.T) {
-	diffs := []model.Diff{{NewPath: "a.go"}, {NewPath: "b.go"}}
-	client := &fakeGroupingClient{err: fmt.Errorf("connection refused")}
+	diffs := []model.Diff{{NewPath: "pkg/a.go"}, {NewPath: "pkg/a_test.go"}, {NewPath: "cmd/main.go"}}
 	tpl := template.Template{
 		GroupingTask: &template.LlmConversation{
 			Messages: []template.ChatMessage{{Role: "user", Content: "{{file_list}}"}},
 		},
 	}
-	result := groupDiffs(context.Background(), diffs, client, "fake", tpl, 0, nil)
-	if len(result.groups) != 2 {
-		t.Fatalf("got %d groups, want 2 (fallback on error)", len(result.groups))
+	tests := []struct {
+		name   string
+		client *fakeGroupingClient
+	}{
+		{"call error", &fakeGroupingClient{err: fmt.Errorf("connection refused")}},
+		{"unparseable response", &fakeGroupingClient{response: `[{"label":"pkg","files":[0,1]},{"label":"cmd","fil`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			restore := stdout.Swap(&buf)
+			result := groupDiffs(context.Background(), diffs, tt.client, "fake", tpl, 0, nil)
+			restore()
+			if len(result.groups) != 2 || len(result.groups[0].Diffs) != 2 || result.groups[0].Label != "pkg" {
+				t.Fatalf("groups = %+v, want pkg/{a.go,a_test.go} then cmd/main.go", result.groups)
+			}
+			if !strings.Contains(buf.String(), "falling back to directory grouping: 3 file(s) in 2 group(s)") {
+				t.Errorf("log = %q, want it to report the directory fallback", buf.String())
+			}
+		})
 	}
 }
 

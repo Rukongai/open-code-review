@@ -6,7 +6,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -64,7 +67,7 @@ type groupingSessionOpts struct {
 }
 
 // groupDiffs calls the LLM with file metadata (no diff content) to produce
-// semantic groups. Falls back to one-file-per-group on any error.
+// semantic groups. Falls back to groupByDirectory when that call fails.
 func groupDiffs(ctx context.Context, diffs []model.Diff, client llm.LLMClient, modelName string, tpl template.Template, tokenLimit int, sessOpts *groupingSessionOpts) groupDiffsResult {
 	if len(diffs) <= 1 {
 		// Nothing to partition, whatever the thresholds say. This short-circuit is
@@ -99,8 +102,17 @@ func groupDiffs(ctx context.Context, diffs []model.Diff, client llm.LLMClient, m
 
 	groups, usage, err := callGroupingLLM(ctx, diffs, client, modelName, tpl.GroupingTask, tpl.CompletionTokenLimit(), sessOpts)
 	if err != nil {
-		fmt.Fprintf(stdout.Writer(), "[ocr] LLM grouping failed (%v), falling back to per-file dispatch\n", err)
-		return groupDiffsResult{groups: toSingleFileGroups(diffs), usage: usage}
+		groups = groupByDirectory(diffs, tokenLimit)
+		fmt.Fprintf(stdout.Writer(), "[ocr] LLM grouping failed (%v), falling back to directory grouping: %d file(s) in %d group(s)\n",
+			err, len(diffs), len(groups))
+		// Its own event rather than grouping.skipped: the call was attempted, so
+		// the thresholds that explain a skip say nothing here, and the error does.
+		telemetry.Event(ctx, "grouping.fallback",
+			telemetry.AnyToAttr("strategy", template.GroupingByDirectory.String()),
+			telemetry.AnyToAttr("file.count", len(diffs)),
+			telemetry.AnyToAttr("group.count", len(groups)),
+			telemetry.AnyToAttr("error", err.Error()))
+		return groupDiffsResult{groups: groups, usage: usage}
 	}
 
 	groups = enforceGroupTokenBudget(groups, tokenLimit)
@@ -117,8 +129,8 @@ func groupWithoutLLM(ctx context.Context, diffs []model.Diff, strategy template.
 	if strategy == template.GroupingBundleAll {
 		// enforceMaxFilesPerGroup guards a GroupingMinFiles raised past
 		// maxFilesPerGroup. enforceGroupTokenBudget is the prompt-size valve: a
-		// bundle that outgrows the limit degrades to per-file groups, which is
-		// exactly the shape a grouping failure already falls back to.
+		// bundle that outgrows the limit degrades to per-file groups, the same
+		// shape GroupingPerFile produces.
 		//
 		// A known cost of bundling: the --max-tokens-budget look-ahead in
 		// dispatchSubtasks is per group, so a bundle makes it all-or-nothing over
@@ -261,23 +273,10 @@ func buildFileList(diffs []model.Diff) string {
 }
 
 func parseGroupingResponse(content string, diffs []model.Diff) ([]FileGroup, error) {
-	content = strings.TrimSpace(content)
-	// Strip markdown code fences if present
-	if strings.HasPrefix(content, "```") {
-		lines := strings.Split(content, "\n")
-		if len(lines) >= 2 {
-			lines = lines[1:]
-		}
-		if len(lines) > 0 && strings.HasPrefix(strings.TrimSpace(lines[len(lines)-1]), "```") {
-			lines = lines[:len(lines)-1]
-		}
-		content = strings.Join(lines, "\n")
-	}
-
-	var resp []groupingResponse
-	if err := json.Unmarshal([]byte(content), &resp); err != nil {
+	resp, err := decodeGroupingArray(content)
+	if err != nil {
 		// A parse failure (including a response truncated by the completion limit)
-		// returns an error; the caller falls back to per-file dispatch. Indices
+		// returns an error; the caller falls back to groupByDirectory. Indices
 		// keep this output an order of magnitude smaller than paths did, so a
 		// truncation that reaches this point is far rarer than before.
 		return nil, fmt.Errorf("parse grouping JSON: %w", err)
@@ -317,6 +316,185 @@ func parseGroupingResponse(content string, diffs []model.Diff) ([]FileGroup, err
 	groups = enforceMaxFilesPerGroup(groups)
 
 	return groups, nil
+}
+
+// decodeGroupingArray returns the first JSON value in content, which must be
+// the grouping array, and ignores the text around it. Models wrap the array
+// despite the prompt: a sentence before it, a ```json fence (whose closing line
+// need not be the last one), a note after it. Each '[' or '{' is tried in turn
+// until one starts a complete value. That value is the answer: an object is an
+// error, since the prompt allows no wrapper, and an array that is not a list of
+// groups is skipped whole, so none of its inner arrays is mistaken for one. A
+// value cut off at the end (the completion limit) is an error too, rather than
+// a reason to try a later '[' that is only an inner array of the truncated one.
+func decodeGroupingArray(content string) ([]groupingResponse, error) {
+	var firstErr error
+	for i := 0; i < len(content); i++ {
+		c := content[i]
+		if c != '[' && c != '{' {
+			continue
+		}
+		var raw json.RawMessage
+		if err := json.NewDecoder(strings.NewReader(content[i:])).Decode(&raw); err != nil {
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				return nil, err
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if c == '{' {
+			return nil, errors.New("expected a JSON array, got an object")
+		}
+		var resp []groupingResponse
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			i += len(raw) - 1
+			continue
+		}
+		return resp, nil
+	}
+	if firstErr == nil {
+		firstErr = errors.New("no JSON array in response")
+	}
+	return nil, firstErr
+}
+
+// groupByDirectory partitions a change set without an LLM, for when the
+// grouping call failed. One file per group would review each file without its
+// neighbours, so files in the same directory go together, and a test whose
+// implementation is the only same-stem file elsewhere in the change set joins
+// that implementation's directory. A directory over maxFilesPerGroup or
+// tokenLimit (the bounds the LLM path enforces) is split between stems, so
+// foo.ts and foo.test.ts stay in one group wherever they fit. Groups keep the
+// order of the files that open them, so the output depends only on diffs.
+func groupByDirectory(diffs []model.Diff, tokenLimit int) []FileGroup {
+	type dirGroup struct {
+		dir    string
+		units  [][]int // indices into diffs, one slice per stem
+		byStem map[string]int
+	}
+
+	stems := make([]string, len(diffs))
+	isTest := make([]bool, len(diffs))
+	// implDir maps a stem to the directory of its non-test files, or to "" when
+	// they sit in more than one directory and the pairing is ambiguous.
+	implDir := make(map[string]string)
+	for i, d := range diffs {
+		stems[i], isTest[i] = testStem(d.NewPath)
+		if isTest[i] {
+			continue
+		}
+		dir := path.Dir(d.NewPath)
+		if prev, ok := implDir[stems[i]]; ok && prev != dir {
+			implDir[stems[i]] = ""
+		} else {
+			implDir[stems[i]] = dir
+		}
+	}
+
+	var order []*dirGroup
+	byDir := make(map[string]*dirGroup)
+	for i, d := range diffs {
+		dir := path.Dir(d.NewPath)
+		if impl := implDir[stems[i]]; isTest[i] && impl != "" {
+			dir = impl
+		}
+		g := byDir[dir]
+		if g == nil {
+			g = &dirGroup{dir: dir, byStem: make(map[string]int)}
+			byDir[dir] = g
+			order = append(order, g)
+		}
+		u, ok := g.byStem[stems[i]]
+		if !ok {
+			u = len(g.units)
+			g.byStem[stems[i]] = u
+			g.units = append(g.units, nil)
+		}
+		g.units[u] = append(g.units[u], i)
+	}
+
+	tokens := make([]int64, len(diffs))
+	if tokenLimit > 0 {
+		for i, d := range diffs {
+			tokens[i] = int64(llm.CountTokens(d.Diff))
+		}
+	}
+	fits := func(files int, toks int64) bool {
+		return files <= maxFilesPerGroup && (tokenLimit <= 0 || toks <= int64(tokenLimit))
+	}
+
+	groups := make([]FileGroup, 0, len(order))
+	for _, g := range order {
+		label := g.dir
+		if label == "." {
+			label = "(repository root)"
+		}
+		var cur []model.Diff
+		var curTokens int64
+		flush := func() {
+			if len(cur) > 0 {
+				groups = append(groups, FileGroup{Label: label, Diffs: cur})
+				cur, curTokens = nil, 0
+			}
+		}
+		for _, unit := range g.units {
+			var unitTokens int64
+			for _, i := range unit {
+				unitTokens += tokens[i]
+			}
+			if !fits(len(cur)+len(unit), curTokens+unitTokens) {
+				flush()
+			}
+			if fits(len(cur)+len(unit), curTokens+unitTokens) {
+				for _, i := range unit {
+					cur = append(cur, diffs[i])
+				}
+				curTokens += unitTokens
+				continue
+			}
+			// The stem alone outgrows a group: split it file by file. A file
+			// over the token limit on its own still gets a group of its own.
+			for _, i := range unit {
+				if !fits(len(cur)+1, curTokens+tokens[i]) {
+					flush()
+				}
+				cur = append(cur, diffs[i])
+				curTokens += tokens[i]
+			}
+		}
+		flush()
+	}
+	return groups
+}
+
+// testMarkers are the name suffixes that mark a test file; "Tests" precedes
+// "Test" so FooTests reduces to Foo rather than FooS.
+var testMarkers = []string{".test", ".spec", "_test", "_spec", "Tests", "Test"}
+
+// testStem returns the name a file pairs by and whether it is a test:
+// foo.test.ts, foo.spec.ts, foo_test.go, test_foo.py, FooTest.java and
+// FooTests.cs all pair with foo / Foo. The extension is dropped, so foo.tsx
+// pairs with foo.test.ts as well.
+func testStem(p string) (string, bool) {
+	base := path.Base(p)
+	name := strings.TrimSuffix(base, path.Ext(base))
+	if name == "" {
+		return base, false
+	}
+	for _, marker := range testMarkers {
+		if stem, ok := strings.CutSuffix(name, marker); ok && stem != "" {
+			return stem, true
+		}
+	}
+	if stem, ok := strings.CutPrefix(name, "test_"); ok && stem != "" {
+		return stem, true
+	}
+	return name, false
 }
 
 // enforceMaxFilesPerGroup splits groups that exceed maxFilesPerGroup into smaller chunks.

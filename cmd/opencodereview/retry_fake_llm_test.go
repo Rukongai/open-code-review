@@ -131,8 +131,8 @@ const groupingSystemPrompt = "file grouping assistant"
 
 // groupingReply is one element of the JSON array GROUPING_TASK must return.
 type groupingReply struct {
-	Label string   `json:"label"`
-	Files []string `json:"files"`
+	Label string `json:"label"`
+	Files []int  `json:"files"`
 }
 
 func (f *fakeLLM) fileOf(body []byte) string {
@@ -161,9 +161,11 @@ func (f *fakeLLM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.groupingCalls++
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		// Files are the prompt's zero-based indices; one per index is one per
+		// file whatever order the file list came in.
 		groups := make([]groupingReply, 0, len(f.markers))
-		for _, name := range f.markers {
-			groups = append(groups, groupingReply{Label: name, Files: []string{name}})
+		for i := range len(f.markers) {
+			groups = append(groups, groupingReply{Label: fmt.Sprintf("file %d", i), Files: []int{i}})
 		}
 		// The grouping answer is JSON that has to survive being carried inside a
 		// JSON string, so let the encoder do both levels of quoting.

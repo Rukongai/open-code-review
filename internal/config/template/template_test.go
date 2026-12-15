@@ -189,6 +189,7 @@ func TestGroupingStrategyString(t *testing.T) {
 		{GroupingViaLLM, "llm"},
 		{GroupingBundleAll, "bundle_all"},
 		{GroupingPerFile, "per_file"},
+		{GroupingByDirectory, "by_directory"},
 		{GroupingStrategy(99), "unknown"},
 	}
 	for _, tt := range tests {

@@ -91,6 +91,10 @@ const (
 	GroupingBundleAll
 	// GroupingPerFile gives every file its own group, with no LLM call.
 	GroupingPerFile
+	// GroupingByDirectory groups files by directory, with no LLM call.
+	// GroupingPlan never picks it: it is the fallback for a GROUPING_TASK call
+	// that failed, so its name exists for that path's log line and telemetry.
+	GroupingByDirectory
 )
 
 // String names the strategy for logs and telemetry attributes. An unhandled
@@ -103,6 +107,8 @@ func (s GroupingStrategy) String() string {
 		return "bundle_all"
 	case GroupingPerFile:
 		return "per_file"
+	case GroupingByDirectory:
+		return "by_directory"
 	case GroupingViaLLM:
 		return "llm"
 	default:
