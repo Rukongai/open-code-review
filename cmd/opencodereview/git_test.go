@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alibaba/open-code-review/internal/config/rules"
 	"github.com/alibaba/open-code-review/internal/tool"
 )
 
@@ -394,5 +395,20 @@ func TestBuildToolRegistry(t *testing.T) {
 	}
 	if !strings.Contains(got, diff) {
 		t.Fatalf("review diff = %q, want %q", got, diff)
+	}
+}
+
+func TestHideExcludedFromSearch(t *testing.T) {
+	reg := buildToolRegistry(nil, nil)
+	hideExcludedFromSearch(reg, &rules.FileFilter{})
+	p, _ := reg.Get("code_search")
+	if p.(*tool.CodeSearchProvider).Excluded != nil {
+		t.Error("code_search should have no exclusions without exclude patterns")
+	}
+
+	hideExcludedFromSearch(reg, &rules.FileFilter{Exclude: []string{"docs/**"}})
+	excluded := p.(*tool.CodeSearchProvider).Excluded
+	if excluded == nil || !excluded("docs/a.html") || excluded("src/a.go") {
+		t.Error("code_search should hide paths matching the exclude filter")
 	}
 }

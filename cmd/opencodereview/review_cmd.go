@@ -236,6 +236,7 @@ func executeReviewContext(ctx context.Context, opts reviewOptions) (retErr error
 		return err
 	}
 	tools := buildToolRegistryWithCodeAccess(rt.Collector, codeTools.reader, codeTools.access)
+	hideExcludedFromSearch(tools, cc.FileFilter)
 
 	var mcpClients []*mcp.Client
 	if snapshot == nil {
@@ -729,6 +730,17 @@ var closeReviewMCPClients = func(clients []*mcp.Client) {
 	defer cancel()
 	if err := mcp.CloseAll(closeCtx, clients); err != nil {
 		fmt.Fprintf(os.Stderr, "[ocr] WARNING: %v\n", err)
+	}
+}
+
+// hideExcludedFromSearch drops code_search matches in paths the user excluded
+// from review, so the model cannot pull excluded files back in through search.
+func hideExcludedFromSearch(reg *tool.Registry, filter *rules.FileFilter) {
+	if filter == nil || len(filter.Exclude) == 0 {
+		return
+	}
+	if p, ok := reg.Get(tool.CodeSearch.Name()); ok {
+		p.(*tool.CodeSearchProvider).Excluded = filter.IsUserExcluded
 	}
 }
 

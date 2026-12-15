@@ -28,6 +28,9 @@ const (
 type CodeSearchProvider struct {
 	FileReader *FileReader
 	Access     *CodeAccess
+	// Excluded reports paths the user excluded from review (rule.json exclude
+	// or --exclude); their matches are dropped so search cannot pull them back in.
+	Excluded func(path string) bool
 }
 
 func NewCodeSearch(fr *FileReader) *CodeSearchProvider { return &CodeSearchProvider{FileReader: fr} }
@@ -246,6 +249,7 @@ func (p *CodeSearchProvider) gitGrep(ctx context.Context, searchText string, cas
 	matchCount := 0
 	truncated := false
 	matchedFiles := make(map[string]bool)
+	excludedFiles := make(map[string]bool)
 	for _, line := range lines {
 		if line == "" {
 			continue
@@ -257,6 +261,10 @@ func (p *CodeSearchProvider) gitGrep(ctx context.Context, searchText string, cas
 		fname := parts[offset]
 		ln, parseErr := strconv.Atoi(parts[offset+1])
 		if parseErr != nil {
+			continue
+		}
+		if p.Excluded != nil && p.Excluded(fname) {
+			excludedFiles[fname] = true
 			continue
 		}
 		// Count every file with a text match, including those beyond the render
@@ -280,9 +288,16 @@ func (p *CodeSearchProvider) gitGrep(ctx context.Context, searchText string, cas
 		matchCount++
 	}
 
+	if len(fileOrder) == 0 && len(excludedFiles) > 0 {
+		return fmt.Sprintf("No matches found outside excluded paths (%d excluded files matched)", len(excludedFiles)), nil
+	}
+
 	var sb strings.Builder
 	if truncated {
 		sb.WriteString(fmt.Sprintf("Note: Showing the first %d matches across %d matching files. Some files are partially shown or omitted entirely. Narrow file_patterns to see the rest.\n", gitGrepMaxCount, len(matchedFiles)))
+	}
+	if len(excludedFiles) > 0 {
+		sb.WriteString(fmt.Sprintf("Note: Hid matches in %d files excluded from review.\n", len(excludedFiles)))
 	}
 
 	var hintShown bool

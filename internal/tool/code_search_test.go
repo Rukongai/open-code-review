@@ -1165,3 +1165,28 @@ func TestCodeSearchExcerptsWithCRLFAndGitColumns(t *testing.T) {
 		}
 	}
 }
+
+func TestGitGrep_HidesExcludedPaths(t *testing.T) {
+	dir := setupTestRepo(t)
+	p := NewCodeSearch(&FileReader{RepoDir: dir, Mode: ModeWorkspace})
+	p.Excluded = func(path string) bool { return strings.HasPrefix(path, "pkg/") }
+
+	result, err := p.gitGrep(context.Background(), "func", false, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(result, "pkg/util.go") {
+		t.Errorf("excluded file shown:\n%s", result)
+	}
+	if !strings.Contains(result, "hello.go") || !strings.Contains(result, "Note: Hid matches in 1 files excluded from review.") {
+		t.Errorf("unexpected result:\n%s", result)
+	}
+
+	result, err = p.gitGrep(context.Background(), "Util", false, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result != "No matches found outside excluded paths (1 excluded files matched)" {
+		t.Errorf("unexpected result: %s", result)
+	}
+}

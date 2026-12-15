@@ -201,6 +201,7 @@ func executeScanContext(ctx context.Context, opts scanOptions) (retErr error) {
 		Runner:  cc.GitRunner,
 	}
 	tools := buildToolRegistry(rt.Collector, fileReader)
+	hideExcludedFromSearch(tools, cc.FileFilter)
 
 	ag := scan.NewAgent(scan.Args{
 		RepoDir:               cc.RepoDir,
