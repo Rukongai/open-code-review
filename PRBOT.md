@@ -11,30 +11,51 @@ and downloads each asset pinned by release tag and SHA-256.
 
 ## Patches
 
-On top of upstream `main` at `c469d7a` (`v1.13.7` plus 7 commits, no newer tag yet):
+On top of upstream tag `v1.14.14`:
 
 | Commit | Change |
 | --- | --- |
-| `7c08e97` | fix(tool): bound long lines in `code_search` and `file_read`, honour excludes |
-| `2a56c98` | feat(agent): experimental Decisions API triage for file groups |
-| `d2d142d` | feat(llm): report LiteLLM gateway cost per run |
-| `4104d0f` | feat(agent): report excluded files with the rule that matched |
+| `c2ae79f` | fix(tool): hide `code_search` matches in paths excluded from review (`rule.json` exclude or `--exclude`) |
+| `5addb06` | feat(agent): experimental Decisions API triage for file groups |
+| `2b4d4b0` | feat(llm): report LiteLLM gateway cost per run (`summary.gateway_cost`) |
+| `74efb0d` | feat(agent): report the rule that excluded each file (`rule` on `manifest.coverage.excluded[]`) |
+| `3b9b227` | fix(agent): read the grouping array out of fenced or prose-wrapped replies; on a failed grouping call, group by directory (tests with their implementation) instead of one file per group |
+| `6a53da5` | feat(review): `--focus <text>` appends an `## Additional Review Focus (Mandatory)` section to every non-empty rule, from every layer; the focus is part of `rule_config_sha256`, so `--resume` rejects a different focus |
 
-Rebase notes for `c469d7a`: one conflict, in `manual_e2e_retry_test.go` (upstream moved tool defs into task templates; keep its block and pass the extra `nil` filter to `buildToolRegistry`). Upstream's runtime refactor
-added golden fixtures under `internal/reviewtask/testdata/equivalence/` that
-snapshot the tool schemas sent to the model, so the long-lines commit now also
-regenerates them (`UPDATE_EQUIVALENCE=1 go test ./internal/reviewtask/`); the
-only fixture change is the new `code_search`/`file_read` descriptions and the
-`start_col` parameter. Regenerate them the same way whenever a patch changes
-`tools.json`.
+The other commits on the branch are release plumbing only (`ci:` and
+`docs:`): the `prbot-release.yml` workflow, the fork guards listed below, and
+this file. They sit between `74efb0d` and `3b9b227`. Carry all of them across
+rebases.
 
-Above them sit release-plumbing commits only (`ci:` and `docs:`): the
-`prbot-release.yml` workflow, the fork guards listed below, and this file.
-Carry all of them across rebases.
+Upstream added golden fixtures under
+`internal/reviewtask/testdata/equivalence/` that snapshot the tool schemas sent
+to the model. Regenerate them (`UPDATE_EQUIVALENCE=1 go test
+./internal/reviewtask/`) whenever a patch changes `tools.json`. No patch
+changes it on this base.
+
+Rebase notes for `v1.14.14` (from `c469d7a`):
+
+- Long lines: upstream now bounds them itself. `code_search` shows a 512-byte
+  window around the first match, literal and regex (`0ec14dea`, `3e206f47`),
+  and `file_read` cuts lines at 2 KB and results at 256 KB (`4192238f`). The
+  fork's 2 KB search windows, its `file_read` caps and the `start_col`
+  parameter were dropped, with their `tools.json` and fixture changes. A line
+  over 2 KB can no longer be paged with `file_read`; the model reads other
+  parts of it through `code_search`. Only the exclude filter in `code_search`
+  is kept, now set through `hideExcludedFromSearch` so upstream's
+  `buildToolRegistry` signatures stay unchanged.
+- Excluded files: upstream records them in `manifest.coverage.excluded[]`
+  (`item_id`, `path`, `old_path`, `exclude_reason`; `65b12d71`). The fork's
+  top-level `excluded[]` list (`path`, `reason`, `rule`) was dropped; only the
+  matched `rule` is kept, as a field on upstream's items.
+- Gateway cost: upstream added a variadic `analysis` parameter to
+  `outputJSONWithWarnings`; `gatewayCost` goes before `groups`, and new
+  upstream test calls gained the extra argument.
+- Triage, grouping and plumbing: import and test-fixture conflicts only.
 
 ## Releases
 
-Tags are `v<upstream>-prbot.<N>`, e.g. `v1.13.7-prbot.1`, where `<upstream>`
+Tags are `v<upstream>-prbot.<N>`, e.g. `v1.14.14-prbot.1`, where `<upstream>`
 is the upstream release the branch is based on (see Patches). Rebase onto a
 new upstream tag before cutting a tag for it, or the binaries will report a
 version whose upstream changes they lack.
@@ -53,7 +74,7 @@ Pushing a tag runs
    - `LICENSE`
    - `SHA256SUMS` (`shasum -a 256` format, covers every asset above)
 
-`ocr --version` on those binaries prints `open-code-review v1.13.7-prbot.N (<commit>) <os>/<arch>`.
+`ocr --version` on those binaries prints `open-code-review v1.14.14-prbot.N (<commit>) <os>/<arch>`.
 
 Every push to the `prbot` branch is a dry run: it tests, builds and uploads
 the same files as a workflow artifact named `ocr-v0.0.0-prbot.dryrun`, and
@@ -70,8 +91,8 @@ branch-push trigger.
 git switch prbot
 git pull --ff-only
 N=2   # previous release + 1
-git tag -a "v1.13.7-prbot.$N" -m "v1.13.7-prbot.$N"
-git push origin "v1.13.7-prbot.$N"
+git tag -a "v1.14.14-prbot.$N" -m "v1.14.14-prbot.$N"
+git push origin "v1.14.14-prbot.$N"
 gh run watch "$(gh run list --workflow prbot-release.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
 ```
 
@@ -84,8 +105,8 @@ the hashes, so replaced assets would fail verification.
 ```sh
 git remote add upstream https://github.com/alibaba/open-code-review.git  # once
 git fetch upstream --tags
-OLD_BASE=v1.13.7  # upstream tag prbot currently sits on (Patches table)
-NEW_BASE=v1.13.8  # upstream tag to move to
+OLD_BASE=v1.14.14 # upstream tag prbot currently sits on (Patches table)
+NEW_BASE=v1.14.15 # upstream tag to move to
 git switch prbot
 git rebase --onto "$NEW_BASE" "$OLD_BASE" prbot
 make check && make test
@@ -116,4 +137,4 @@ Left unchanged because they never trigger on `prbot` or its tags:
 `deploy-pages.yml` (already `alibaba/open-code-review` only), and `ci.yml`,
 `codeql.yml`, `acp-ci.yml`, `action-contract.yml`, `plugin-contract.yml`,
 `pages-ci.yml`, `frontend-ext.yml`, `idea-ext.yml`, `vscode-ext.yml`,
-`pr-commit-policy.yml` (push to and/or PRs into `main` only).
+`pr-commit-policy.yml`, `pr-helper.yml` (push to and/or PRs into `main` only).
